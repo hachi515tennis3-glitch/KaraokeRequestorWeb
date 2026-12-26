@@ -1256,6 +1256,13 @@ while(1){
      }
      $playercommandname = basename($playerpath);
     logtocmd_dbg( '全体ループ開始:config読み込み完了'."\n");
+
+    // 会の終わり (区切り) で「小休止を入れる」にした時刻を過ぎていたら、次の曲を選ぶ前に
+    // 小休止を入れる (予約一覧の取得からも入る。二重には入らない)
+    require_once __DIR__ . '/function_session_end.php';
+    if (session_end_auto_pause($db, $config_ini) > 0) {
+        logtocmd("区切りの時刻になったため、小休止を入れました\n");
+    }
     
     
     $played = 5;  // 5:no next song wait sec. 1: played and next song wait sec.
@@ -1379,6 +1386,20 @@ while(1){
      $l_kind=$row['kind'];
      $l_playtimes=$row['playtimes'];
      $l_nowplaying=$row['nowplaying'];
+
+     // 次の曲を選んだら、すぐに「再生中」にする。
+     // 再生開始の処理（ファイルの検索、プレーヤーの起動、音量や音声トラックの設定など）には
+     // 数秒から十数秒かかり、その間「未再生」のままだと、自動並べ替えで新しいリクエストが
+     // この曲より前に入ってしまう。
+     // $l_nowplaying は選んだ時点の値のままにしておき、このあとの分岐は従来どおり再生開始の処理へ進む。
+     if($l_nowplaying === '未再生'){
+         $sql = "UPDATE requesttable set nowplaying = \"再生中\" WHERE id = $l_id AND nowplaying = '未再生' ";
+         $ret = $db->exec($sql);
+         if ($ret === false) {
+             logtocmd("再生中 への変更に失敗しました。<br>");
+         }
+         notify_requestlist_update();
+     }
      //$select->closeCursor();
 
      //config 再読込

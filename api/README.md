@@ -156,29 +156,6 @@ ListerDB 未設定時は 503。
 | `quarters` | `year` | `{ "year":2026, "quarters":[{"q":2,"label":"4月〜6月：春","songs":192,"programs":43},...] }` |
 | `programs` | `year`, `quarter` (1〜4) | `{ "year","quarter","label", "programs":[{"program":"作品名","group":"シリーズ名 or null","songs":5},...] }` |
 | `songs` | `program` / `artist` / `group` / `worker` のいずれか（複数は AND、完全一致） | `{ "total":N, "items":[{ song_name, song_ruby, song_artist, program_name, tie_up_group_name, song_op_ed, found_worker, found_path, found_file_size, found_comment },...] }` (最大300件) |
-| `rules` | - | `{ "count":N, "folders":[{ "folder":"設定フォルダー", "file_name_rules":["[<Artist>]<Title>_<Program>",...], "folder_name_rules":["<Worker>=AAA",...], "source":"YukaLister.json" },...] }` |
-
-`songs&anyword=キーワード` はあいまい検索（スペース区切り AND、読み仮名対応）。曲名・歌手名・作品名・
-シリーズ名・製作会社・ファイルパスに加えて、ゆかりすたーの検索ワード（`found_comment` の `,//` 以降に
-書かれる作品・シリーズ・曲の別名・略称とその読み）も対象。Web 版のファイル検索と同じ範囲。
-
-`songs` の各項目には、上記に加えて次も付く（クライアント (ゆかナビ) の検索精度向上・表示用。旧クライアントは無視してよい）。
-
-- 曲ごと: `song_ruby` / `artist_ruby` / `tie_up_ruby` / `tie_up_group_ruby`（ゆかりすたーの検索用フリガナ。
-  全角カタカナ・濁点なし・小書きなし・長音なし。設定により `,長音あり版` が付く。複数歌手は `,` 区切り。
-  読みの無い項目は表記そのまま）、`program_category`（アニメ / ゲーム など）、`song_release_date`（`YYYY-MM-DD`、無ければ null）
-- ファイルごと: `found_keyword`（文字列の配列。ゆかりすたーが `found_comment` の `,//` 以降に書き込む検索ワード =
-  作品・シリーズ・曲に登録された別名・略称とその読み。表示用の `found_comment` からは除いてある）、
-  `song_id` / `tie_up_id`（`!` で始まる `song_id` は楽曲情報 DB 未ヒットで、ファイル名・フォルダー設定から登録された行）、
-  `found_last_write_time`（`YYYY-MM-DDTHH:MM:SS`、ゆかりすたーの PC の現地時刻）、
-  `found_track`、`found_smart_track_on` / `found_smart_track_off`（オン / オフボーカルのトラックがあるか）
-
-`rules` は、ゆかりすたーのフォルダー設定（動画フォルダーに置かれた `YukaLister.json`。旧形式の
-`YukaLister.config` / `NicoKaraLister.config` も可）に書かれたファイル命名規則を、設定フォルダーごとに返す
-（クライアント (ゆかナビ) の検索精度向上用）。規則の書式はゆかりすたーのフォルダー設定そのまま。
-親フォルダーの設定は下のフォルダーにも効くため、クライアントは最も深く一致する設定フォルダーの規則を使う。
-リスト DB のフォルダーがこのサーバーから読めない環境（別 PC のリスト DB を参照している等）では `count` が 0。
-フォルダーを全部たどるため、結果は一時フォルダーに 10 分キャッシュする（`nocache=1` で作り直し）。
 
 ### /api/song_metadata.php — 曲メタデータの取得と修正
 
@@ -212,11 +189,22 @@ ListerDB 未設定時は 503。
     "nowplaying": "未再生", "track": 0, "keychange": 0, "audiodelay": 0,
     "duration": 245, "volume": -1, "position": 3 } ],
   "total": 3, "has_more": false,
-  "remaining_count": 2, "remaining_seconds": 483 }
+  "remaining_count": 2, "remaining_seconds": 483,
+  "session_end": { "end_at": 1766581200, "label": "22:00", "name": "終了", "limit": true,
+    "seconds_left": 2700, "queue_seconds": 1900 } }
 ```
 
 - シークレット予約は `display_name` が伏せ字テキストになる
 - `fullpath` は含まれない → 必要なら下記の1件詳細を使う
+- `session_end` は次の会の終わり (区切り)。区切りは管理画面 (`init.php`) で 5 つまで登録でき、これから来る
+  いちばん近い区切りが入る (過ぎると次の区切りに切り替わる)。どれも過ぎていれば最後の区切りを過ぎて 3 時間まで
+  それが入り、その後や未設定なら `null`
+  - `end_at`: 区切りの日時 (unix 秒) / `label`: 表示用の時刻 (今日なら `22:00`、別の日は `12/25 01:00`)
+  - `name`: 区切りの名前 (「休憩」「終了」など。無ければ `""`)
+  - `limit`: true ならこの区切りを超える予約を `exec.php` が断る
+  - `seconds_left`: 区切りまでの秒数 (サーバー時刻基準。過ぎていれば負)
+  - `queue_seconds`: 予約が全部終わるまでの見込み秒数 (再生中の曲の残り + 未再生の曲の長さの合計。長さ不明の曲は 0)。
+    `seconds_left - queue_seconds` が空き時間 (負なら区切りを超えている)
 
 ### GET /change.php?format=json&id=N — 予約1件詳細
 
@@ -287,6 +275,11 @@ ListerDB 未設定時は 503。
 
 補足: 「もう一度リクエスト」は保存済み `songfile` で `/api/search.php` を再検索し、
 ヒットした現在の `fullpath` を使って投稿する（フォルダ移動に強い方式）。
+
+次の会の終わり (区切り) を超える予約は断られる (管理画面でその区切りを「超える予約を断る」にしたとき)。
+再生中の曲の残り + 未再生の曲の長さの合計 + `duration` が区切りを超えると、
+**HTTP 409** + `{"error": "利用者向けの理由", "reason": "session_end"}` を返す (XHR 以外は理由の HTML)。
+`duration` が 0 (長さ不明) の予約は判定せずに受け付ける。差し替え (`selectid`) はその予約の今の長さを除いて判定する。
 
 ### GET /api/request_delete.php — 予約削除
 
@@ -449,6 +442,7 @@ GET/POST /api/mypage.php?action=<action>&userid=<UUID>&...
 
 - `exec.php` の XHR 応答は先頭に改行を含む → パース前に trim すること
 - `exec.php` は不正な `kind` や文字数制限超過を `die()` で拒否するため **HTTP 200 + 空応答**になる → `newid` が取れなければ失敗として扱うこと
+- `exec.php` は会の終わり (区切り) を超える予約を **HTTP 409 + `{"error": ...}`** で断る → 理由の文をそのまま利用者に見せてよい
 - `get_playingstatus_json.php` はプレイヤー停止中に空応答 → 「空 = 停止中」として扱う
 - CORS ヘッダは未対応 (同一オリジンまたはネイティブアプリの HTTP クライアントから利用する想定)
 - `nowplaying` の出力は日本語文字列 (数値コード化は保留中の将来課題)
