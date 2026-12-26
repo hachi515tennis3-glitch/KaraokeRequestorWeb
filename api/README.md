@@ -189,11 +189,22 @@ ListerDB 未設定時は 503。
     "nowplaying": "未再生", "track": 0, "keychange": 0, "audiodelay": 0,
     "duration": 245, "volume": -1, "position": 3 } ],
   "total": 3, "has_more": false,
-  "remaining_count": 2, "remaining_seconds": 483 }
+  "remaining_count": 2, "remaining_seconds": 483,
+  "session_end": { "end_at": 1766581200, "label": "22:00", "name": "終了", "limit": true,
+    "seconds_left": 2700, "queue_seconds": 1900 } }
 ```
 
 - シークレット予約は `display_name` が伏せ字テキストになる
 - `fullpath` は含まれない → 必要なら下記の1件詳細を使う
+- `session_end` は次の会の終わり (区切り)。区切りは管理画面 (`init.php`) で 5 つまで登録でき、これから来る
+  いちばん近い区切りが入る (過ぎると次の区切りに切り替わる)。どれも過ぎていれば最後の区切りを過ぎて 3 時間まで
+  それが入り、その後や未設定なら `null`
+  - `end_at`: 区切りの日時 (unix 秒) / `label`: 表示用の時刻 (今日なら `22:00`、別の日は `12/25 01:00`)
+  - `name`: 区切りの名前 (「休憩」「終了」など。無ければ `""`)
+  - `limit`: true ならこの区切りを超える予約を `exec.php` が断る
+  - `seconds_left`: 区切りまでの秒数 (サーバー時刻基準。過ぎていれば負)
+  - `queue_seconds`: 予約が全部終わるまでの見込み秒数 (再生中の曲の残り + 未再生の曲の長さの合計。長さ不明の曲は 0)。
+    `seconds_left - queue_seconds` が空き時間 (負なら区切りを超えている)
 
 ### GET /change.php?format=json&id=N — 予約1件詳細
 
@@ -264,6 +275,11 @@ ListerDB 未設定時は 503。
 
 補足: 「もう一度リクエスト」は保存済み `songfile` で `/api/search.php` を再検索し、
 ヒットした現在の `fullpath` を使って投稿する（フォルダ移動に強い方式）。
+
+次の会の終わり (区切り) を超える予約は断られる (管理画面でその区切りを「超える予約を断る」にしたとき)。
+再生中の曲の残り + 未再生の曲の長さの合計 + `duration` が区切りを超えると、
+**HTTP 409** + `{"error": "利用者向けの理由", "reason": "session_end"}` を返す (XHR 以外は理由の HTML)。
+`duration` が 0 (長さ不明) の予約は判定せずに受け付ける。差し替え (`selectid`) はその予約の今の長さを除いて判定する。
 
 ### GET /api/request_delete.php — 予約削除
 
@@ -422,10 +438,70 @@ GET/POST /api/mypage.php?action=<action>&userid=<UUID>&...
 
 ---
 
+## 管理者設定（アプリ連携 API）
+
+アプリ (ゆかナビ) の管理者設定画面から、設定画面 (`init.php`) と同じ `config.ini` を読み書きし、
+リクエストリストを操作する。対応サーバーは `capabilities` の `features.admin_config` が true。
+
+**認証**: 設定画面と同じ。Basic 認証のユーザー名 `admin` と設定画面パスワード (`configpass`。
+空ならどのパスワードでも通る)。サーバー PC 上からのアクセスはパスワードを省略できる。
+違えば **401** + `{"ok":false,"error":"管理者のパスワードが違います"}` (`WWW-Authenticate` は付けない)。
+easyauth (`easypass`) も他の API と同じく必要。
+
+### GET /api/admin_config.php — 項目一覧と今の値
+
+```json
+{ "ok": true, "data": {
+  "groups": [ { "id": "request", "title": "予約のルール", "description": "...",
+    "items": [ { "key": "nonamerequest", "type": "bool", "label": "...", "help": "...",
+                 "section": "", "value": false,
+                 "choices": [ {"value":"1","label":"許可する"}, {"value":"2","label":"許可しない"} ] } ] } ],
+  "actions": [ { "id": "list_clear", "label": "...", "description": "...", "confirm": "...",
+                 "danger": true, "long_running": false } ] } }
+```
+
+- `type`: `bool` / `choice` / `text` / `textarea` / `number` / `range` / `color` / `datetime` / `path` / `command`
+- `value`: `bool` は true/false、`number`・`range` は数、それ以外は文字 (URL デコード済み)
+- `choices`: `choice` の選択肢。`bool` では切り替えの表示名 (1 つ目がオン) を返すことがある
+- `min` / `max` / `step` / `placeholder` は必要な項目だけ
+- 項目の分類・見出し・説明は `admin_settings_schema.php` / `admin_settings_groups.php` で決める
+  (アプリは返した順に並べるので、項目を足してもアプリの更新は要らない)。パスワード類は含めない
+
+### POST /api/admin_config.php — 保存
+
+`values` に変えた項目だけを JSON で送る (`{"nonamerequest": true, "reloadtime": 30}`)。
+定義に無いキーや形の合わない値があれば 400 で全体を断る (一部だけ保存はしない)。
+保存後は GET と同じ応答を返す。
+
+### POST /api/admin_action.php — リクエストリストの操作
+
+| `action` | 内容 |
+|---|---|
+| `reset_unplayed` | すべての予約を未再生に戻す (`delete.php` の `resetstatus` と同じ) |
+| `update_durations` | 曲の長さを全件取り直す (`update_duration_all.php` と同じ。時間がかかる) |
+| `list_clear` | リクエストリストの全消去 (`listclear.php` と同じ。取り消せない) |
+
+`{ "ok": true, "data": { "action": "...", "message": "利用者向けの結果の文", ... } }`
+
+### /api/autoplay.php — 自動再生の開始・停止
+
+自動再生プログラム (設定の「自動再生プログラム」) の状態と開始・停止。処理は Web の
+自動起動プログラム制御 (`autoplayctrl.php`) と同じ。対応サーバーは `capabilities` の
+`features.autoplay_control` が true。状態の取得は誰でもでき、開始・停止は管理者 (上の認証) か、
+設定の「自動再生制御の一般ユーザーへの公開」(`autoplay_show`) が有効なら誰でもできる。
+
+- GET: `{ "available": bool, "running": bool, "can_control": bool }`
+  (`available` は Windows で自動再生プログラムが設定されているとき true)
+- POST `action=start|stop`: 開始・停止して、そのあとの状態を同じ形で返す (+ `message`)。
+  使えない環境は 400、操作できない人は 403
+
+---
+
 ## 既知の注意点
 
 - `exec.php` の XHR 応答は先頭に改行を含む → パース前に trim すること
 - `exec.php` は不正な `kind` や文字数制限超過を `die()` で拒否するため **HTTP 200 + 空応答**になる → `newid` が取れなければ失敗として扱うこと
+- `exec.php` は会の終わり (区切り) を超える予約を **HTTP 409 + `{"error": ...}`** で断る → 理由の文をそのまま利用者に見せてよい
 - `get_playingstatus_json.php` はプレイヤー停止中に空応答 → 「空 = 停止中」として扱う
 - CORS ヘッダは未対応 (同一オリジンまたはネイティブアプリの HTTP クライアントから利用する想定)
 - `nowplaying` の出力は日本語文字列 (数値コード化は保留中の将来課題)
